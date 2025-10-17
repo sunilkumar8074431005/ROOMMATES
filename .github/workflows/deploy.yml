@@ -1,6 +1,5 @@
 name: CI/CD Deploy Java App to Tomcat10 on EC2
 
-# Trigger deployment on push to master branch
 on:
   push:
     branches:
@@ -11,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout the repo
+      # 1. Checkout repository
       - name: Checkout code
         uses: actions/checkout@v3
 
@@ -26,18 +25,15 @@ jobs:
       - name: Build WAR file
         run: mvn clean package -DskipTests
 
-      # 4. Verify WAR file exists and copy to ROOT.war
+      # 4. Verify WAR file and copy as ROOT.war
       - name: Verify WAR file
         run: |
-          echo "=== Listing target directory ==="
+          echo "=== Checking target directory for WAR files ==="
           ls -la target/
-          
-          echo "=== Checking for WAR files ==="
           if ls target/*.war 1> /dev/null 2>&1; then
             WAR_FILE=$(ls target/*.war | head -1)
             echo "Found WAR file: $WAR_FILE"
 
-            # Verify it's a file, not directory
             if [ -d "$WAR_FILE" ]; then
               echo "ERROR: $WAR_FILE is a directory, not a file!"
               exit 1
@@ -46,12 +42,12 @@ jobs:
               echo "WAR_FILE copied to ./ROOT.war"
             fi
           else
-            echo "ERROR: No WAR files found in target directory"
+            echo "ERROR: No WAR files found!"
             exit 1
           fi
 
-      # 5. Create SSH key file
-      - name: Create SSH key file
+      # 5. Setup SSH key
+      - name: Setup SSH key
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
@@ -60,14 +56,14 @@ jobs:
       # 6. Upload WAR to EC2
       - name: Upload WAR to EC2
         run: |
-          echo "=== Cleaning up EC2 ==="
+          echo "=== Cleaning up old WAR on EC2 ==="
           ssh -i ~/.ssh/id_rsa -o StrictHostKeyChecking=no ubuntu@${{ secrets.EC2_HOST }} \
             "sudo rm -f /tmp/ROOT.war"
 
-          echo "=== Uploading WAR file ==="
+          echo "=== Uploading new WAR to /tmp/ROOT.war ==="
           scp -i ~/.ssh/id_rsa -o StrictHostKeyChecking=no ./ROOT.war ubuntu@${{ secrets.EC2_HOST }}:/tmp/ROOT.war
 
-      # 7. Verify WAR file on EC2
+      # 7. Verify WAR on EC2
       - name: Verify WAR on EC2
         uses: appleboy/ssh-action@master
         with:
@@ -77,16 +73,15 @@ jobs:
           script: |
             echo "=== Checking /tmp directory ==="
             if [ -f "/tmp/ROOT.war" ]; then
-              echo "Found ROOT.war file in /tmp:"
+              echo "ROOT.war found:"
               ls -la /tmp/ROOT.war
               file /tmp/ROOT.war
             else
               echo "ERROR: /tmp/ROOT.war not found!"
-              ls -la /tmp/
               exit 1
             fi
 
-      # 8. Deploy WAR on Tomcat
+      # 8. Deploy WAR to Tomcat
       - name: Deploy WAR on Tomcat
         uses: appleboy/ssh-action@master
         with:
@@ -94,8 +89,9 @@ jobs:
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
+            set -e
             echo "=== Starting Deployment ==="
-            
+
             echo "1. Cleaning up old deployment..."
             sudo rm -rf /var/lib/tomcat10/webapps/ROOT*
 
@@ -107,21 +103,23 @@ jobs:
               exit 1
             fi
 
-            echo "4. Waiting for Tomcat auto-deployment..."
+            echo "3. Setting permissions..."
+            sudo chown tomcat:tomcat /var/lib/tomcat10/webapps/ROOT.war
+            sudo chmod 644 /var/lib/tomcat10/webapps/ROOT.war
+
+            echo "4. Waiting for Tomcat to auto-deploy..."
             sleep 30
 
-            echo "5. Verifying auto-deployment:"
-            if [ -d "/var/lib/tomcat10/webapps/ROOT" ]; then
-              echo "Exploded ROOT directory created successfully:"
+            echo "5. Verifying deployment..."
+            if sudo [ -d "/var/lib/tomcat10/webapps/ROOT" ]; then
+              echo "ROOT exploded successfully"
+              sudo chown -R tomcat:tomcat /var/lib/tomcat10/webapps/ROOT
+            else
               echo "WARNING: ROOT directory not found yet - check Tomcat logs"
             fi
 
+            echo "6. Tomcat service status"
             sudo systemctl status tomcat10 --no-pager
+
             echo "=== Deployment Completed Successfully ==="
-              ls -la /var/lib/tomcat10/webapps/ROOT/
-              sudo chown -R tomcat:tomcat /var/lib/tomcat10/webapps/ROOT/
-            else
-            echo "3. Setting permissions on WAR..."
-            sudo chown tomcat:tomcat /var/lib/tomcat10/webapps/ROOT.war
-            sudo chmod 644 /var/lib/tomcat10/webapps/ROOT.war
 
